@@ -1,0 +1,33 @@
+# Compilação
+/build/
+/bin/
+/pp
+/pp-cuda
+*.o
+
+# Resultados de execuções (regeneráveis pelos metadados)
+/experiments/
+/outputs/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.log
+*.telemetry.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv*/
+venv/
+
+# Editores e sistema
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Segredos e ambiente local
+.env
+.env.*

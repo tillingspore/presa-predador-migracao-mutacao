@@ -1,0 +1,221 @@
+// Diagrama do esquema atual. Cole este arquivo no editor https://dbdiagram.io/
+// Fonte: src/genealogy.cpp e pp_manager/ensemble.py.
+// results = um results.sqlite por réplica; ensemble = outro arquivo summary.sqlite.
+// views contém representações visuais de views, não tabelas físicas.
+// Não use este DBML como migração: os esquemas lógicos separam arquivos e views.
+
+Project presa_predador {
+  Note: 'SQLite: um banco por réplica, mais um resumo por lote. A chave global de um indivíduo é (experiment_id, replica_id, id); números locais podem se repetir. Somente as linhas Ref representam foreign keys reais; views são documentadas sem criar relações fictícias.'
+}
+
+Table results.run {
+  id integer [pk]
+  schema_version integer [not null]
+  experiment_id text [not null, note: 'UUID v4 do experimento; preservado no replay.']
+  replica_id integer [not null, note: 'Índice da réplica dentro do experimento, independente de caminhos e lotes de execução.']
+  side integer [not null]
+  resources integer [not null]
+  population_seed text [not null, note: 'Texto para preservar a semente inteira de 64 bits sem sinal.']
+  rng_stream text [not null, note: 'Texto para preservar o stream inteiro de 64 bits sem sinal.']
+  mutation_rate real [not null]
+  mutation_sigma real [not null]
+  trait_total real [not null]
+  prey_move real [not null]
+  predator_move real [not null]
+  observed_tick integer [not null, default: 0, note: 'Relógio de eventos; um passo corresponde a side*side ticks.']
+  status text [not null, default: 'running']
+  track_individuals integer [not null, default: 0]
+  event_counts integer [not null, default: 0, note: 'Indica se os eventos demográficos são capturados para contadores completos.']
+  sample_every integer [not null, default: 1]
+  requested_steps integer [not null, default: 0]
+
+  indexes {
+    (experiment_id, replica_id) [unique, name: 'run_identity']
+  }
+
+  Note: 'Uma linha por banco (id=1); schema_version=3. Configuração e estado da réplica. Flags inteiras: 0=não, 1=sim.'
+}
+
+Table results.metadata {
+  name text [pk, not null]
+  json text [not null]
+
+  Note: 'Documentos experiment.json e resources.json, incluindo parâmetros, sementes e identidade do programa. SQLite WITHOUT ROWID.'
+}
+
+Table results.population {
+  time integer [pk]
+  presa integer [not null]
+  predador integer [not null]
+
+  Note: 'Amostras dos totais populacionais. time em passos; presa>=0 e predador>=0.'
+}
+
+Table results.species {
+  id integer [pk]
+  trophic integer [not null]
+  parent_species_id integer [note: 'Linhagem ancestral; NULL para fundadoras.']
+  origin_tick integer [not null]
+  total_born integer [not null, default: 0]
+  total_dead integer [not null, default: 0]
+  last_death integer
+
+  Note: 'Linhagens mutacionais, não espécies biológicas necessariamente distintas. trophic: 1=presa, 2=predador. Contadores históricos devem ser interpretados segundo run.event_counts; species_stats trata os casos indisponíveis.'
+}
+
+Table results.traits {
+  species_id integer [note: 'ID de linhagem, único apenas dentro desta réplica.']
+  resource integer [not null, note: 'Índice do recurso, começando em zero.']
+  k real [not null]
+
+  indexes {
+    (species_id, resource) [pk]
+  }
+
+  Note: 'Vetor K por linhagem de presa; k>=0. Chave composta. As presas em evolução têm componentes estritamente positivas.'
+}
+
+Table results.individuals {
+  id integer [pk]
+  parent_id integer [note: 'Progenitor individual; NULL para fundadores.']
+  species_id integer [not null, note: 'ID de linhagem, único apenas dentro desta réplica.']
+  trophic integer [not null]
+  cell integer [not null, note: 'Índice linear da posição atual ou última posição conhecida.']
+  birth_cell integer [not null, note: 'Índice linear da posição de nascimento.']
+  birth_tick integer [not null]
+  death_tick integer
+  death_cause integer [note: '1=mortalidade natural; 2=predação.']
+  killer_id integer [note: 'ID do predador responsável, quando a morte foi por predação.']
+
+  indexes {
+    death_tick [name: 'individuals_death', note: 'Índice parcial no SQLite: WHERE death_tick IS NOT NULL; filtro documentado aqui, não reproduzido em DBML.']
+    birth_tick [name: 'individuals_birth']
+    species_id [name: 'individuals_species']
+    parent_id [name: 'individuals_parent']
+  }
+
+  Note: 'Preenchida somente com rastreamento individual. Fundadores: parent_id=NULL. Sobreviventes: death_tick=NULL. trophic e death_cause em {1,2}; death_tick>=birth_tick quando presente.'
+}
+
+Table results.movements {
+  individual_id integer [not null]
+  tick integer [not null]
+  from_cell integer [not null]
+  to_cell integer [not null]
+
+  indexes {
+    (individual_id, tick) [pk]
+  }
+
+  Note: 'Histórico completo dos deslocamentos quando rastreamento individual está habilitado.'
+}
+
+Table results.lineage_population {
+  time integer [not null]
+  species_id integer [not null, note: 'ID de linhagem, único apenas dentro desta réplica.']
+  abundance integer [not null]
+
+  indexes {
+    (time, species_id) [pk]
+    (species_id, time, abundance) [name: 'lineage_time']
+  }
+
+  Note: 'Somente abundâncias positivas. Ausência de uma linhagem em um tempo amostrado significa zero. Chave composta; SQLite WITHOUT ROWID.'
+}
+
+Table results.diversity {
+  time integer [pk]
+  prey_lineages integer [not null]
+  predator_lineages integer [not null]
+  prey_shannon real [not null]
+  prey_simpson real [not null, note: 'Índice de diversidade 1-sum(p²), não a concentração sum(p²).']
+
+  Note: 'Uma linha por amostra populacional. Shannon das presas usa log natural; Simpson=1-sum(p²). População vazia: índices zero.'
+}
+
+Table views.individual_identity {
+  experiment_id text
+  replica_id integer
+  id integer
+  parent_id integer
+  species_id integer
+  trophic integer
+  cell integer
+  birth_cell integer
+  birth_tick integer
+  death_tick integer
+  death_cause integer
+  killer_id integer
+  individual_key text [note: 'experiment_id:replica_id:id']
+  parent_key text [note: 'Chave global do progenitor; NULL para fundador.']
+  species_key text [note: 'experiment_id:replica_id:species_id; domínio de linhagens.']
+  killer_key text [note: 'Chave global do predador responsável, quando aplicável.']
+
+  Note: 'VIEW de individuals CROSS JOIN run. Não armazena UUID repetidamente em cada indivíduo. Chaves de indivíduos e linhagens pertencem a domínios distintos. Não é uma tabela física.'
+}
+
+Table ensemble.experiment_identity {
+  experiment_id text [pk]
+  replica_offset integer [not null]
+  replicas integer [not null]
+
+  Note: 'Identidade do experimento e intervalo de réplicas resumidas; reside em summary.sqlite. Não há foreign keys entre arquivos.'
+}
+
+Table views.individual_lifetimes {
+  id integer
+  parent_id integer [note: 'Progenitor individual; NULL para fundadores.']
+  species_id integer [note: 'ID de linhagem, único apenas dentro desta réplica.']
+  trophic integer
+  cell integer [note: 'Índice linear da posição atual ou última posição conhecida.']
+  birth_cell integer [note: 'Índice linear da posição de nascimento.']
+  birth_tick integer
+  death_tick integer
+  death_cause integer [note: '1=mortalidade natural; 2=predação.']
+  killer_id integer [note: 'ID do predador responsável, quando a morte foi por predação.']
+  x integer
+  y integer
+  birth_time real
+  death_time real
+  observed_lifetime real [note: 'Duração observada em passos, até a morte ou fim da observação.']
+  right_censored integer [note: '1 para sobrevivente: longevidade completa ainda desconhecida.']
+
+  Note: 'VIEW, representada como caixa apenas para visualização. Derivada de individuals CROSS JOIN run. Não é uma tabela armazenada e não possui foreign keys próprias.'
+}
+
+Table views.species_stats {
+  id integer
+  trophic integer
+  parent_species_id integer [note: 'Linhagem ancestral; NULL para fundadoras.']
+  origin_tick integer
+  total_born integer
+  total_dead integer
+  alive integer
+  first_birth_tick integer
+  extinction_tick integer
+  observed_persistence real [note: 'Persistência observada da linhagem em passos.']
+
+  Note: 'VIEW, representada como caixa apenas para visualização. Derivada de species, run e amostras populacionais. Campos históricos indisponíveis ficam NULL. Não possui foreign keys próprias.'
+}
+
+Table ensemble.summary {
+  time integer [pk]
+  n integer [not null]
+  presa_media real [not null]
+  presa_dp real
+  predador_media real [not null]
+  predador_dp real
+
+  Note: 'Tabela de outro arquivo: summary.sqlite do lote. Média e desvio padrão amostral entre réplicas por instante; desvios NULL quando n=1. Não há FK entre arquivos.'
+}
+
+// Relações físicas declaradas no SQLite.
+Ref: results.species.parent_species_id > results.species.id
+Ref: results.traits.species_id > results.species.id
+Ref: results.individuals.killer_id > results.individuals.id
+Ref: results.individuals.species_id > results.species.id
+Ref: results.individuals.parent_id > results.individuals.id
+Ref: results.movements.individual_id > results.individuals.id
+Ref: results.lineage_population.species_id > results.species.id
+Ref: results.lineage_population.time > results.population.time
+Ref: results.population.time - results.diversity.time
